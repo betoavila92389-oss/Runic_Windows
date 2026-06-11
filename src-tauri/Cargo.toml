@@ -1,31 +1,31 @@
 [package]
+# Información general del paquete Rust.
 name = "runic_stream_app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Una aplicación de escritorio para descarga y reproducción de streaming construida con Tauri."
+authors = ["Alberto Avila Cachy"]
 edition = "2021"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# Configuración de la biblioteca que contiene la lógica central de la aplicación.
+# Se usa un sufijo '_lib' para diferenciarla del binario principal.
 name = "runic_stream_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+# Dependencia necesaria para que Tauri pueda compilar el frontend junto al backend.
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
+# Dependencias principales del proyecto.
+tauri = { version = "2", features = ["protocol-asset"] } # Framework Tauri con soporte para assets locales.
+tauri-plugin-opener = "2" # Plugin para abrir archivos o URLs en el sistema.
+serde = { version = "1", features = ["derive"] } # Serialización de datos (JSON).
 serde_json = "1"
-directories = "6.0.0"
-regex = "1.12.3"
-tauri-plugin-shell = "2.3.5"
-id3 = "1.17.0"
-base64 = "0.22.1"
+directories = "6.0.0" # Gestión de rutas de carpetas del sistema (Música, Videos).
+regex = "1.12.3" # Expresiones regulares para búsqueda fuzzy.
+tauri-plugin-shell = "2.0.2" # Plugin para ejecutar comandos del sistema (yt-dlp).
+id3 = "1.17.0" # Lectura y escritura de metadatos en archivos de audio.
+base64 = "0.22.1" # Conversión de binarios a texto para enviar imágenes/audio al frontend.
 percent-encoding = "2.3.2"
-
+tokio = { version = "1", features = ["full"] } # Runtime asíncrono para tareas en segundo plano.

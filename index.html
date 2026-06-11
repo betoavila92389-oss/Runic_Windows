@@ -1,14 +1,31 @@
 <!doctype html>
-<html lang="en">
+<!-- 
+  index.html
+  
+  Este es el archivo HTML principal que sirve como contenedor para la aplicación SPA (Single Page Application).
+  Tauri carga este archivo al iniciar la ventana de la aplicación.
+-->
+<html lang="es">
   <head>
     <meta charset="UTF-8" />
+    <!-- Icono de la aplicación mostrado en la pestaña o barra de tareas -->
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <!-- Configuración del viewport para asegurar que la app sea responsiva en diferentes tamaños de pantalla -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri + React + Typescript</title>
+    <title>Runic Stream - App</title>
   </head>
 
   <body>
+    <!-- 
+      Elemento raíz donde React montará todo el árbol de componentes.
+      Este ID es referenciado en src/main.tsx.
+    -->
     <div id="root"></div>
+
+    <!-- 
+      Punto de entrada del script principal.
+      Se utiliza 'type="module"' porque Vite procesa el código utilizando módulos de ES.
+    -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

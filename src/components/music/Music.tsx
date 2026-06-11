@@ -1,38 +1,56 @@
+/**
+ * Music.tsx
+ * 
+ * Componente principal de la pestaña de Música.
+ * Orquesta la biblioteca musical local y el reproductor de audio.
+ * Gestiona el filtrado, ordenamiento y navegación entre canciones.
+ */
+
 import React, { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import './Music.css';
 import { MusicPlayer } from './MusicPlayer';
 import { MusicLibrary } from './MusicLibrary';
 
+/**
+ * Interface Song
+ * Representa la estructura de metadatos de una canción local.
+ */
 export interface Song {
   title: string;
   artist: string;
   album: string;
-  path: string;
+  path: string; // Ruta absoluta en el sistema de archivos.
 }
 
-/**
- * Componente principal de la pestaña "Mi música".
- * Gestiona el estado global de la biblioteca y la canción seleccionada.
- */
 export const Music: React.FC = () => {
+  // --- Estados de la Biblioteca ---
   const [songs, setSongs] = useState<Song[]>([]);
   const [currentSong, setCurrentSong] = useState<Song | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'artist' | 'album'>('name');
   
+  // --- Señales de Control de Reproducción ---
+  // playSignal se incrementa para forzar al reproductor a iniciar una canción.
   const [playSignal, setPlaySignal] = useState(0);
   const [autoPlay, setAutoPlay] = useState(false);
 
-  // Escaneo inicial
+  /**
+   * Escaneo inicial al montar el componente.
+   */
   useEffect(() => {
     handleUpdateLibrary();
   }, []);
 
+  /**
+   * handleUpdateLibrary: Llama a Rust para escanear la carpeta de descargas 
+   * y extraer los metadatos ID3 de los archivos .mp3 encontrados.
+   */
   const handleUpdateLibrary = async () => {
     try {
       const scannedSongs = await invoke<Song[]>('scan_music_library');
       setSongs(scannedSongs);
+      // Si hay canciones y no hay ninguna seleccionada, marcamos la primera como actual.
       if (scannedSongs.length > 0 && !currentSong) {
         setCurrentSong(scannedSongs[0]);
       }
@@ -41,18 +59,26 @@ export const Music: React.FC = () => {
     }
   };
 
+  /**
+   * normalizaText: Elimina tildes y convierte a minúsculas para búsquedas más precisas.
+   */
   const normalizeText = (text: string) => {
     return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   };
 
   const normalizedQuery = normalizeText(searchQuery);
 
+  /**
+   * Filtrado de canciones basado en la búsqueda.
+   */
   let filteredSongs = songs.filter(s => 
     normalizeText(s.title).includes(normalizedQuery) || 
     normalizeText(s.artist).includes(normalizedQuery)
   );
 
-  // Sorting
+  /**
+   * Ordenamiento dinámico de la lista filtrada.
+   */
   filteredSongs.sort((a, b) => {
     let valA = '';
     let valB = '';
@@ -69,6 +95,7 @@ export const Music: React.FC = () => {
     return valA.localeCompare(valB);
   });
 
+  // Identificación de artista coincidente para mostrar en la UI de búsqueda.
   let matchedArtist: string | null = null;
   if (normalizedQuery.trim().length > 0) {
     const artistMatch = filteredSongs.find(s => normalizeText(s.artist).includes(normalizedQuery));
@@ -76,6 +103,8 @@ export const Music: React.FC = () => {
       matchedArtist = artistMatch.artist;
     }
   }
+
+  // --- Manejadores de Navegación ---
 
   const handleNext = () => {
     if (!currentSong || filteredSongs.length === 0) return;
@@ -116,6 +145,7 @@ export const Music: React.FC = () => {
 
   return (
     <div className="music-tab-container">
+      {/* Columna Izquierda: El reproductor con carátula y controles */}
       <div className="music-left-col">
         <MusicPlayer 
           currentSong={currentSong} 
@@ -126,6 +156,7 @@ export const Music: React.FC = () => {
           onRandom={handleRandom}
         />
       </div>
+      {/* Columna Derecha: Lista de canciones, búsqueda y ordenamiento */}
       <div className="music-right-col">
         <MusicLibrary 
           songs={filteredSongs} 
@@ -142,4 +173,3 @@ export const Music: React.FC = () => {
     </div>
   );
 };
-

@@ -1,30 +1,56 @@
 import React, { useRef, useEffect } from 'react';
 import { Song } from './Music';
 
+/**
+ * Interface Props
+ * Propiedades para gestionar la visualización de la biblioteca musical.
+ */
 interface Props {
+  // Lista de canciones filtradas y ordenadas para mostrar.
   songs: Song[];
+  // Canción que se está reproduciendo actualmente.
   currentSong: Song | null;
+  // Callback al seleccionar una canción (un clic).
   onSongSelect: (song: Song) => void;
+  // Callback para iniciar reproducción inmediata (doble clic).
   onSongDoubleClick?: (song: Song) => void;
+  // Función para re-escanear archivos locales.
   onUpdate: () => void;
+  // Callback al escribir en la barra de búsqueda.
   onSearch: (query: string) => void;
+  // Texto opcional que indica si hay un artista específico que coincide con la búsqueda.
   matchedArtist?: string | null;
+  // Criterio de ordenamiento actual.
   sortBy?: 'name' | 'artist' | 'album';
   onSortChange?: (sort: 'name' | 'artist' | 'album') => void;
 }
 
 /**
- * Columna Derecha: Biblioteca y Lista.
+ * Componente MusicLibrary
+ * 
+ * Este componente muestra la lista de canciones disponibles localmente.
+ * Incluye funcionalidades de búsqueda, ordenamiento por diferentes criterios 
+ * y desplazamiento automático a la canción activa.
  */
 export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect, onSongDoubleClick, onUpdate, onSearch, matchedArtist, sortBy = 'name', onSortChange }) => {
+  // Referencia para mantener el scroll sincronizado con la canción seleccionada.
   const activeItemRef = useRef<HTMLDivElement>(null);
 
+  /**
+   * useEffect: Auto-scroll.
+   * Cada vez que cambia la canción actual, nos aseguramos de que sea visible en la lista.
+   */
   useEffect(() => {
     if (activeItemRef.current) {
       activeItemRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [currentSong]);
 
+  /**
+   * renderSongs: Lógica de renderizado dinámico.
+   * Si el ordenamiento es por artista, agrupa las canciones bajo cabeceras de artista.
+   * De lo contrario, muestra una lista plana.
+   */
   const renderSongs = () => {
     if (songs.length === 0) {
       return <div className="empty-list-msg">No se encontraron canciones. Haz clic en Actualizar.</div>;
@@ -32,14 +58,15 @@ export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect
 
     if (sortBy === 'artist') {
       const elements: React.ReactNode[] = [];
-      let currentArtist = "";
+      let currentArtistName = "";
 
       songs.forEach((song, index) => {
-        if (song.artist !== currentArtist) {
-          currentArtist = song.artist;
+        // Agregamos una cabecera de grupo si el artista cambia.
+        if (song.artist !== currentArtistName) {
+          currentArtistName = song.artist;
           elements.push(
-            <div key={`artist-header-${currentArtist}-${index}`} className="group-header">
-              {currentArtist}
+            <div key={`artist-header-${currentArtistName}-${index}`} className="group-header">
+              {currentArtistName}
             </div>
           );
         }
@@ -58,7 +85,7 @@ export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect
       return elements;
     }
 
-    // Default render for name or album (or we could group by album too, but we keep it simple as requested)
+    // Renderizado estándar por nombre o álbum.
     return songs.map((song, index) => (
       <div 
         key={index} 
@@ -74,14 +101,13 @@ export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect
 
   return (
     <div className="music-library-view">
-      {/* Búsqueda */}
+      {/* Sección de Búsqueda y Filtros */}
       <div className="library-header-actions">
         <div className="search-input-wrapper">
           <input 
             type="text" 
             className="music-search-input" 
             placeholder="Buscar por canción o artista..."
-            value={songs.length === 0 && !currentSong ? '' : undefined} // This is just a fallback, ideally we need state for the input
             onChange={(e) => onSearch(e.target.value)}
           />
           <button 
@@ -99,22 +125,22 @@ export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect
           </button>
         </div>
         {matchedArtist && (
-          <div style={{ color: '#888', fontSize: '0.9rem', marginTop: '5px' }}>
-            Artista coincidente: <strong style={{ color: 'white' }}>{matchedArtist}</strong>
+          <div className="matched-artist-label">
+            Artista coincidente: <strong>{matchedArtist}</strong>
           </div>
         )}
       </div>
 
-      {/* Barra de Herramientas */}
+      {/* Barra de Herramientas: Ordenamiento y Actualización */}
       <div className="library-toolbar">
         <div className="toolbar-left">
-          <span>Ordenar y Agrupar</span>
+          <span>Ordenar por</span>
           <select 
             className="music-sort-select"
             value={sortBy}
             onChange={(e) => onSortChange && onSortChange(e.target.value as any)}
           >
-            <option value="name">Nombre</option>
+            <option value="name">Título</option>
             <option value="artist">Artista</option>
             <option value="album">Álbum</option>
           </select>
@@ -124,9 +150,9 @@ export const MusicLibrary: React.FC<Props> = ({ songs, currentSong, onSongSelect
         </button>
       </div>
 
-      {/* Lista de Canciones */}
+      {/* Contenedor de la Lista Scrolleable */}
       <div className="song-list-wrapper">
-        <div className="list-header">Biblioteca de Música Descargada</div>
+        <div className="list-header">Biblioteca Descargada</div>
         <div className="song-items-container">
           {renderSongs()}
         </div>

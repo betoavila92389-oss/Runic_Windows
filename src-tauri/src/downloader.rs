@@ -1,585 +1,470 @@
-use directories::UserDirs;
-use regex::Regex;
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use tauri::{AppHandle, Emitter};
-use std::sync::atomic::{AtomicU32, Ordering};
+/**
+ * downloader.rs
+ * 
+ * Este módulo gestiona toda la interacción con yt-dlp y ffmpeg.
+ * Controla descargas individuales y por lotes, verificación de metadatos ID3
+ * y seguimiento detallado de progreso para el frontend.
+ */
 
+use tauri::{AppHandle, Emitter};
+use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::fs;
+use std::sync::atomic::{AtomicU32, Ordering};
+use serde::{Serialize, Deserialize};
+use directories::UserDirs;
+use std::fs::File;
+use std::io::Write;
+use id3::{Tag, TagLike};
+
+// Almacena el PID del proceso actual para permitir la cancelación inmediata.
 static CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 
+/**
+ * get_bin_path
+ * Localiza un binario en las carpetas habituales y devuelve su ruta absoluta.
+ */
+fn get_bin_path(name: &str) -> String {
+    let current_dir = std::env::current_dir().unwrap_or_default();
+    
+    // Lista de posibles ubicaciones relativas al directorio de ejecución.
+    let possible_locations = [
+        current_dir.join("src-tauri").join("bin").join(name),
+        current_dir.join("bin").join(name),
+        PathBuf::from("src-tauri").join("bin").join(name),
+        PathBuf::from("bin").join(name),
+    ];
+
+    for path in possible_locations {
+        if path.exists() {
+            if let Ok(abs_path) = fs::canonicalize(&path) {
+                return abs_path.to_string_lossy().to_string();
+            }
+            return path.to_string_lossy().to_string();
+        }
+    }
+    
+    // Fallback al nombre del comando (debe estar en el PATH del sistema)
+    name.to_string()
+}
+
+fn get_yt_dlp_cmd() -> String { get_bin_path("yt-dlp-x86_64-unknown-linux-gnu") }
+fn get_ffmpeg_path() -> String { get_bin_path("ffmpeg-x86_64-unknown-linux-gnu") }
+
+/**
+ * clean_youtube_url
+ * Limpia la URL para asegurar que solo se procese el video individual.
+ */
+fn clean_youtube_url(url: &str) -> String {
+    if url.contains("watch?v=") || url.contains("music.youtube.com/watch?v=") {
+        if let Some(v_pos) = url.find("v=") {
+            let start = &url[v_pos..];
+            let end = start.find('&').unwrap_or(start.len());
+            let video_id = &start[2..end];
+            if url.contains("music.youtube.com") {
+                return format!("https://music.youtube.com/watch?v={}", video_id);
+            } else {
+                return format!("https://www.youtube.com/watch?v={}", video_id);
+            }
+        }
+    }
+    url.to_string()
+}
+
 #[tauri::command]
-pub fn cancel_download() {
+pub async fn cancel_download() -> Result<(), String> {
     let pid = CURRENT_PID.load(Ordering::SeqCst);
     if pid != 0 {
-        #[cfg(not(windows))]
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
-        #[cfg(windows)]
-        let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+        #[cfg(unix)] { let _ = Command::new("kill").args(["-9", &pid.to_string()]).output(); }
+        #[cfg(windows)] { let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output(); }
+        CURRENT_PID.store(0, Ordering::SeqCst);
     }
-
-    // Limpiar archivos residuales (.part, .ytdl)
-    if let Ok((video_dir, music_dir)) = get_runic_dirs() {
-        for dir in [video_dir, music_dir] {
+    if let Ok((v, m)) = get_runic_dirs() {
+        for dir in [v, m] {
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
-                    let path = entry.path();
-                    if let Some(ext) = path.extension() {
-                        let ext_str = ext.to_string_lossy();
-                        if ext_str == "part" || ext_str == "ytdl" {
-                            let _ = fs::remove_file(path);
-                        }
+                    let p = entry.path();
+                    if let Some(ext) = p.extension() {
+                        if ext == "part" || ext == "ytdl" { let _ = fs::remove_file(p); }
                     }
                 }
             }
         }
     }
+    Ok(())
 }
+
+// --- Estructuras de Datos ---
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct YtMetadata {
-    pub id: Option<String>, // Hecho opcional por si acaso en playlists
+    pub id: Option<String>,
     pub title: Option<String>,
     pub uploader: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub thumbnail: Option<String>,
-    pub thumbnails: Option<Vec<YtThumbnail>>, // Nuevo: array de miniaturas
-    pub duration: Option<u64>,
+    pub thumbnails: Option<Vec<YtThumbnail>>,
     pub webpage_url: Option<String>,
     pub _type: Option<String>,
-    pub formats: Option<Vec<YtFormat>>,
     pub entries: Option<Vec<YtMetadata>>,
+    pub formats: Option<Vec<YtFormat>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct YtThumbnail {
-    pub url: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-}
+pub struct YtThumbnail { pub url: String }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct YtFormat {
     pub format_id: String,
     pub ext: String,
-    pub resolution: Option<String>,
-    pub height: Option<u32>,
+    pub height: Option<f64>,
     pub vcodec: Option<String>,
-    pub format_note: Option<String>,
     pub filesize: Option<u64>,
     pub filesize_approx: Option<u64>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct LocalCheckResult {
     pub exists: bool,
     pub filename: Option<String>,
+    pub relative_path: Option<String>,
     pub size_bytes: Option<u64>,
 }
 
-/// Obtiene y asegura la existencia de las carpetas locales
+#[derive(Clone, Serialize, Default)]
+pub struct ProgressPayload {
+    pub progress: f64,
+    pub status_text: String,
+    pub skipped: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SongMetadata {
+    title: String,
+    artist: String,
+    album: String,
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LibraryIndex {
+    entries: Vec<SongMetadata>,
+}
+
 pub fn get_runic_dirs() -> Result<(PathBuf, PathBuf), String> {
-    let user_dirs = UserDirs::new().ok_or("No se pudieron determinar los directorios del usuario")?;
-    
-    let video_dir = user_dirs.video_dir().unwrap_or(user_dirs.home_dir()).join("RunicVideos");
-    let music_dir = user_dirs.audio_dir().unwrap_or(user_dirs.home_dir()).join("RunicMusic");
-
-    if !video_dir.exists() {
-        fs::create_dir_all(&video_dir).map_err(|e| format!("Error creando carpeta RunicVideos: {}", e))?;
-    }
-    if !music_dir.exists() {
-        fs::create_dir_all(&music_dir).map_err(|e| format!("Error creando carpeta RunicMusic: {}", e))?;
-    }
-
-    Ok((video_dir, music_dir))
+    let user = UserDirs::new().ok_or("Error directorios")?;
+    let v_dir = user.video_dir().unwrap_or(user.home_dir()).join("RunicVideos");
+    let m_dir = user.audio_dir().unwrap_or(user.home_dir()).join("RunicMusic");
+    if !v_dir.exists() { fs::create_dir_all(&v_dir).ok(); }
+    if !m_dir.exists() { fs::create_dir_all(&m_dir).ok(); }
+    Ok((v_dir, m_dir))
 }
 
-/// Normaliza un string para búsqueda fuzzy (minúsculas y sin caracteres especiales)
 fn normalize_string(s: &str) -> String {
-    let s = s.to_lowercase();
-    let re = Regex::new(r"[^a-z0-9]").unwrap();
-    re.replace_all(&s, "").to_string()
+    s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect()
 }
 
-/// Búsqueda fuzzy: verifica si un string está contenido en el otro después de normalizar
-fn is_fuzzy_match(s1: &str, s2: &str) -> bool {
-    let n1 = normalize_string(s1);
-    let n2 = normalize_string(s2);
-    if n1.is_empty() || n2.is_empty() {
-        return false;
-    }
-    n1.contains(&n2) || n2.contains(&n1)
-}
-
-/// Busca recursivamente en un directorio por un archivo que coincida
-fn find_file_recursive(dir: &Path, target_title: &str, required_quality: Option<&str>) -> Option<(PathBuf, u64)> {
-    if !dir.is_dir() {
-        return None;
-    }
-    for entry in fs::read_dir(dir).ok()? {
-        if let Ok(entry) = entry {
+fn check_local_music_internal(root: &Path, dir: &Path, title: &str, artist: Option<&str>) -> LocalCheckResult {
+    let norm_title = normalize_string(title);
+    let norm_artist = artist.map(normalize_string);
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if let Some(res) = find_file_recursive(&path, target_title, required_quality) {
-                    return Some(res);
-                }
-            } else {
-                let file_name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                
-                // Si requerimos una calidad específica (ej. para videos: [1080p]Nombre)
-                if let Some(quality) = required_quality {
-                    let prefix = format!("[{}]", quality);
-                    if file_name.starts_with(&prefix) {
-                        let name_without_quality = &file_name[prefix.len()..];
-                        if is_fuzzy_match(name_without_quality, target_title) {
-                            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                            return Some((path, size));
+                let res = check_local_music_internal(root, &path, title, artist);
+                if res.exists { return res; }
+            } else if path.extension().map(|e| e == "mp3").unwrap_or(false) {
+                let filename = path.file_name().unwrap_or_default().to_string_lossy();
+                if normalize_string(&filename).contains(&norm_title) {
+                    if let (Some(req_art), Ok(tag)) = (&norm_artist, Tag::read_from_path(&path)) {
+                        if let Some(local_art) = tag.artist() {
+                            if normalize_string(local_art) != *req_art { continue; }
                         }
                     }
-                } else {
-                    // Búsqueda general para música (ignoramos calidad en el nombre)
-                    if is_fuzzy_match(&file_name, target_title) {
-                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        return Some((path, size));
-                    }
+                    let rel = path.strip_prefix(root.parent().unwrap_or(root)).unwrap_or(&path).to_string_lossy().to_string();
+                    return LocalCheckResult {
+                        exists: true,
+                        filename: Some(filename.to_string()),
+                        relative_path: Some(rel),
+                        ..Default::default()
+                    };
                 }
             }
         }
     }
-    None
-}
-
-#[tauri::command]
-pub async fn get_metadata(url: String) -> Result<YtMetadata, String> {
-    println!("[BACKEND PROCEDURE]: 1. Iniciando extracción de metadatos para: {}", url);
-    println!("[BACKEND PROCEDURE]: 2. Ejecutando yt-dlp con flags: --dump-single-json --flat-playlist");
-    
-    // Usamos yt-dlp para obtener metadata en formato JSON
-    let yt_dlp_path = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("bin/yt-dlp-x86_64-unknown-linux-gnu");
-    let yt_dlp_cmd = if yt_dlp_path.exists() {
-        println!("[BACKEND]: Usando yt-dlp local en bin/");
-        yt_dlp_path.to_string_lossy().into_owned()
-    } else {
-        println!("[BACKEND]: Usando yt-dlp del sistema");
-        "yt-dlp".to_string() // Fallback
-    };
-
-    let output = Command::new(&yt_dlp_cmd)
-        .args(["--dump-single-json", "--flat-playlist", "--yes-playlist", &url])
-        .output()
-        .map_err(|e| {
-            println!("[BACKEND ERROR]: Error al ejecutar comando: {}", e);
-            format!("Error ejecutando yt-dlp: {}", e)
-        })?;
-
-    if !output.status.success() {
-        let err_msg = String::from_utf8_lossy(&output.stderr);
-        println!("[BACKEND ERROR]: yt-dlp devolvió error: {}", err_msg);
-        return Err(format!("Error de yt-dlp: {}", err_msg));
-    }
-
-    println!("[BACKEND PROCEDURE]: 3. Parseando respuesta JSON de yt-dlp");
-    let json_str = String::from_utf8_lossy(&output.stdout);
-    
-    // Loguear una parte del JSON para depuración si es necesario (con cuidado de no saturar)
-    if json_str.len() > 500 {
-        println!("[BACKEND]: Inicio del JSON: {}...", &json_str[..500]);
-    } else {
-        println!("[BACKEND]: JSON completo: {}", json_str);
-    }
-
-    let metadata: YtMetadata = serde_json::from_str(&json_str).map_err(|e| {
-        println!("[BACKEND ERROR]: Error al deserializar JSON: {}", e);
-        format!("Error parseando metadata JSON: {}", e)
-    })?;
-
-    if let Some(ref entries) = metadata.entries {
-        println!("[BACKEND PROCEDURE]: 4. Detectada playlist con {} entradas", entries.len());
-        for (i, entry) in entries.iter().take(5).enumerate() {
-             println!("[BACKEND]: Entrada {}: ID={}, Title={:?}, Thumb={:?}, ThumbsCount={}", 
-                i, 
-                entry.id.as_deref().unwrap_or("N/A"),
-                entry.title.as_deref().unwrap_or("N/A"),
-                entry.thumbnail.as_deref().unwrap_or("N/A"),
-                entry.thumbnails.as_ref().map(|t| t.len()).unwrap_or(0)
-            );
-        }
-        let has_thumbs = entries.iter().any(|e| e.thumbnail.is_some() || e.thumbnails.is_some());
-        println!("[BACKEND PROCEDURE]: 5. Verificando miniaturas en entradas: {}", if has_thumbs { "Encontradas" } else { "No detectadas (Modo flat)" });
-    } else {
-        println!("[BACKEND PROCEDURE]: 4. Detectado video individual: {}", metadata.title.as_deref().unwrap_or("Sin título"));
-        println!("[BACKEND PROCEDURE]: 5. Miniatura: {}", if metadata.thumbnail.is_some() || metadata.thumbnails.is_some() { "Disponible" } else { "No disponible" });
-    }
-
-    Ok(metadata)
-}
-
-#[tauri::command]
-pub async fn check_local_video(title: String, quality: String) -> Result<LocalCheckResult, String> {
-    let (video_dir, _) = get_runic_dirs()?;
-    
-    if let Some((path, size)) = find_file_recursive(&video_dir, &title, Some(&quality)) {
-        let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        Ok(LocalCheckResult {
-            exists: true,
-            filename: Some(filename),
-            size_bytes: Some(size),
-        })
-    } else {
-        Ok(LocalCheckResult { exists: false, filename: None, size_bytes: None })
-    }
+    LocalCheckResult::default()
 }
 
 #[tauri::command]
 pub async fn check_local_music(title: String, artist: Option<String>) -> Result<LocalCheckResult, String> {
     let (_, music_dir) = get_runic_dirs()?;
-    
-    let search_term = if let Some(a) = artist {
-        format!("{} {}", a, title) // Mejor coincidencia si combinamos artista y título
-    } else {
-        title
-    };
-
-    if let Some((path, size)) = find_file_recursive(&music_dir, &search_term, None) {
-        let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        Ok(LocalCheckResult {
-            exists: true,
-            filename: Some(filename),
-            size_bytes: Some(size),
-        })
-    } else {
-        Ok(LocalCheckResult { exists: false, filename: None, size_bytes: None })
-    }
-}
-
-#[derive(Clone, Serialize)]
-struct ProgressPayload {
-    progress: f64,
-    status_text: String,
+    Ok(check_local_music_internal(&music_dir, &music_dir, &title, artist.as_deref()))
 }
 
 #[tauri::command]
-pub async fn download_video(
-    app: AppHandle,
-    url: String,
-    title: String,
-    quality: String,
-    ext: String,
-    format_id: String
-) -> Result<String, String> {
+pub async fn check_local_video(title: String, quality: String) -> Result<LocalCheckResult, String> {
     let (video_dir, _) = get_runic_dirs()?;
+    let norm_title = normalize_string(&title);
+    if let Ok(entries) = fs::read_dir(&video_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            if normalize_string(&name).contains(&norm_title) && name.contains(&format!("[{}]", quality)) {
+                return Ok(LocalCheckResult { 
+                    exists: true, 
+                    filename: Some(name.to_string()), 
+                    relative_path: Some(format!("RunicVideos/{}", name)),
+                    ..Default::default() 
+                });
+            }
+        }
+    }
+    Ok(LocalCheckResult::default())
+}
+
+#[tauri::command]
+pub async fn get_metadata(url: String) -> Result<YtMetadata, String> {
+    let yt_dlp = get_yt_dlp_cmd();
+    let is_playlist = url.contains("list=") && !url.contains("watch?v=");
+    let target_url = if !is_playlist { clean_youtube_url(&url) } else { url.clone() };
     
-    // Formato de salida: RunicVideos/[calidad]Nombre.ext
+    println!("[BACKEND] Obteniendo metadatos para: {}", target_url);
+
+    let mut args = vec!["--dump-single-json", "--flat-playlist", "--no-warnings"];
+    if is_playlist { args.push("--yes-playlist"); } else { args.push("--no-playlist"); }
+    args.push(&target_url);
+
+    let output = Command::new(&yt_dlp).args(&args).output().map_err(|e| e.to_string())?;
+    if !output.status.success() { 
+        let err = String::from_utf8_lossy(&output.stderr).to_string();
+        println!("[BACKEND] Error en get_metadata: {}", err);
+        return Err(err); 
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_music_index() -> Result<(), String> {
+    let (_, music_dir) = get_runic_dirs()?;
+    let mut entries = Vec::new();
+    collect_songs_with_metadata(&music_dir, &music_dir, &mut entries);
+    let index = LibraryIndex { entries };
+    let json = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
+    let mut file = File::create(music_dir.join(".runic_index.json")).map_err(|e| e.to_string())?;
+    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn collect_songs_with_metadata(root: &Path, dir: &Path, entries: &mut Vec<SongMetadata>) {
+    if let Ok(dir_entries) = fs::read_dir(dir) {
+        for entry in dir_entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().and_then(|s| s.to_str()).map(|s| s.starts_with('.')).unwrap_or(false) { continue; }
+                collect_songs_with_metadata(root, &path, entries);
+            } else if path.extension().map(|s| s == "mp3").unwrap_or(false) {
+                let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                entries.push(SongMetadata {
+                    title: filename.replace(".mp3", ""),
+                    artist: "Unknown".into(),
+                    album: "Unknown".into(),
+                    path: path.strip_prefix(root).unwrap_or(&path).to_string_lossy().to_string(),
+                });
+            }
+        }
+    }
+}
+
+async fn download_music_logic(app: &AppHandle, url: String, title: String, batch_info: Option<(usize, usize)>) -> Result<(), String> {
+    let (_, music_dir) = get_runic_dirs()?;
+    let ffmpeg = get_ffmpeg_path();
+    let yt_dlp = get_yt_dlp_cmd();
+    let target_url = clean_youtube_url(&url);
     let safe_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_");
-    let output_template = video_dir.join(format!("[{}]{}.%(ext)s", quality, safe_title));
-    let output_template_str = output_template.to_string_lossy().to_string();
+    let output_path = music_dir.join(format!("{}.mp3", safe_title));
 
-    app.emit("download-progress", ProgressPayload {
-        progress: 0.0,
-        status_text: "Iniciando descarga de video...".into()
-    }).unwrap();
+    println!("[BACKEND] Descargando música: {}", title);
 
-    let yt_dlp_path = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("bin/yt-dlp-x86_64-unknown-linux-gnu");
-    let yt_dlp_cmd = if yt_dlp_path.exists() {
-        yt_dlp_path.to_string_lossy().into_owned()
-    } else {
-        "yt-dlp".to_string() // Fallback
-    };
-
-    let mut child = Command::new(&yt_dlp_cmd)
+    let mut child = Command::new(&yt_dlp)
         .args([
-            "-f", &format!("{}+bestaudio/best", format_id),
+            "-x", "--audio-format", "mp3",
+            "--add-metadata", "--embed-thumbnail",
+            "--no-playlist", "--no-warnings",
+            "--ffmpeg-location", &ffmpeg,
+            "-o", &output_path.to_string_lossy(),
+            "--newline",
+            "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+            &target_url
+        ])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+
+    CURRENT_PID.store(child.id(), Ordering::SeqCst);
+    let reader = BufReader::new(child.stdout.take().unwrap());
+
+    for line in reader.lines().flatten() {
+        if line.starts_with("download:pout|") {
+            let parts: Vec<&str> = line.split('|').collect();
+            if parts.len() >= 4 {
+                let down = parts[1].parse::<f64>().unwrap_or(0.0);
+                let tot = parts[2].parse::<f64>().or_else(|_| parts[3].parse::<f64>()).unwrap_or(1.0);
+                let speed_bytes = parts.get(4).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                let eta_sec = parts.get(5).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+
+                let song_perc = (down / tot * 100.0).min(99.9);
+                let down_mb = down / 1048576.0;
+                let tot_mb = tot / 1048576.0;
+                let speed_mb = speed_bytes / 1048576.0;
+                let eta_str = format!("{:02}:{:02}", eta_sec / 60, eta_sec % 60);
+
+                let (curr, tot_count) = batch_info.unwrap_or((1, 1));
+                let overall = ((curr as f64 - 1.0) * 100.0 + song_perc) / tot_count as f64;
+                
+                let status = if tot_count > 1 {
+                    format!("Lote {}/{}: {:.1}% ({:.2} MB/{:.2} MB) a {:.2} MB/s | ETA: {}", curr, tot_count, song_perc, down_mb, tot_mb, speed_mb, eta_str)
+                } else {
+                    format!("Música: {:.1}% ({:.2} MB/{:.2} MB) a {:.2} MB/s | ETA: {}", song_perc, down_mb, tot_mb, speed_mb, eta_str)
+                };
+                let _ = app.emit("download-progress", ProgressPayload { progress: overall, status_text: status, ..Default::default() });
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    CURRENT_PID.store(0, Ordering::SeqCst);
+    if !status.success() { return Err("Fallo en descarga".into()); }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_music(app: AppHandle, url: String, title: String) -> Result<String, String> {
+    download_music_logic(&app, url, title, None).await?;
+    let _ = app.emit("download-progress", ProgressPayload { progress: 100.0, status_text: "Completado".into(), ..Default::default() });
+    Ok("Ok".into())
+}
+
+#[tauri::command]
+pub async fn download_playlist(app: AppHandle, url: String) -> Result<String, String> {
+    let meta = get_metadata(url.clone()).await?;
+    let entries = meta.entries.ok_or("No es una lista válida")?;
+    let total = entries.len();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+
+    for (i, entry) in entries.into_iter().enumerate() {
+        let current = i + 1;
+        let title = entry.title.clone().unwrap_or_default();
+        let artist = entry.artist.clone().or(entry.uploader.clone());
+        let song_url = entry.webpage_url.clone().or_else(|| entry.id.as_ref().map(|id| format!("https://www.youtube.com/watch?v={}", id))).unwrap_or(url.clone());
+
+        let check = check_local_music(title.clone(), artist.clone()).await.unwrap_or_default();
+        if check.exists {
+            let rel = check.relative_path.unwrap_or_else(|| title.clone());
+            skipped.push(format!("{} -> Ubicación: {}", title, rel));
+            let prog = (current as f64 / total as f64) * 100.0;
+            let _ = app.emit("download-progress", ProgressPayload { progress: prog, status_text: format!("Omitida: {}", title), ..Default::default() });
+            continue;
+        }
+
+        if let Err(e) = download_music_logic(&app, song_url, title.clone(), Some((current, total))).await {
+            errors.push(format!("{}: {}", title, e));
+        }
+    }
+    let _ = app.emit("download-progress", ProgressPayload { progress: 100.0, status_text: "Ok".into(), skipped, errors });
+    Ok("Ok".into())
+}
+
+#[tauri::command]
+pub async fn download_video(app: AppHandle, url: String, title: String, quality: String, ext: String, formatId: String) -> Result<String, String> {
+    let (v_dir, _) = get_runic_dirs()?;
+    let ffmpeg = get_ffmpeg_path();
+    let yt_dlp = get_yt_dlp_cmd();
+    let target_url = clean_youtube_url(&url);
+    let safe_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_");
+    let output_template = v_dir.join(format!("[{}]{}.%(ext)s", quality, safe_title));
+    
+    println!("[BACKEND] Iniciando descarga de video: {}", title);
+    println!("[BACKEND] URL: {}", target_url);
+    println!("[BACKEND] Binario yt-dlp: {}", yt_dlp);
+    println!("[BACKEND] Binario ffmpeg: {}", ffmpeg);
+    println!("[BACKEND] Formato seleccionado: {}+bestaudio/best", formatId);
+
+    let mut child = Command::new(&yt_dlp)
+        .args([
+            "-f", &format!("{}+bestaudio/best", formatId),
             "--merge-output-format", &ext,
-            "--write-thumbnail",
-            "--embed-thumbnail",
+            "--no-playlist", "--no-warnings",
+            "--ffmpeg-location", &ffmpeg,
+            "-o", &output_template.to_string_lossy(),
             "--newline",
-            "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
-            "-o", &output_template_str,
-            &url
+            "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+            &target_url
         ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped()) // Capturamos stderr para diagnosticar fallos
         .spawn()
-        .map_err(|e| format!("Error iniciando yt-dlp: {}", e))?;
+        .map_err(|e| {
+            println!("[BACKEND] Error al spawnear yt-dlp: {}", e);
+            e.to_string()
+        })?;
 
     CURRENT_PID.store(child.id(), Ordering::SeqCst);
-
-    if let Some(stdout) = child.stdout.take() {
-        let reader = std::io::BufReader::new(stdout);
-        use std::io::BufRead;
-        
-        let mut last_progress = 0.0;
-        let mut is_audio_phase = false;
-
-        for line in reader.lines() {
-            if let Ok(line) = line {
-                if line.starts_with("pout|") {
-                    let parts: Vec<&str> = line.split('|').collect();
-                    if parts.len() >= 5 {
-                        let downloaded = parts[1].parse::<f64>().unwrap_or(0.0);
-                        let mut total = parts[2].parse::<f64>().unwrap_or(0.0);
-                        if total == 0.0 {
-                            total = parts[3].parse::<f64>().unwrap_or(0.0);
-                        }
-                        let speed = parts[4].parse::<f64>().unwrap_or(0.0);
-
-                        if total > 0.0 {
-                            let progress = (downloaded / total) * 100.0;
-                            // Evitar oscilación (0-100 para video, 0-100 para audio)
-                            if progress < 10.0 && last_progress > 90.0 {
-                                is_audio_phase = true;
-                            }
-                            last_progress = progress;
-
-                            let display_progress = if is_audio_phase {
-                                50.0 + (progress / 2.0)
-                            } else {
-                                progress / 2.0
-                            };
-
-                            let downloaded_mb = downloaded / 1048576.0;
-                            let total_mb = total / 1048576.0;
-                            let remaining_mb = total_mb - downloaded_mb;
-                            let speed_mb = speed / 1048576.0;
-
-                            let status_text = format!(
-                                "Descargado: {:.1} MB | Restante: {:.1} MB | Vel: {:.1} MB/s | Total: {:.1} MB",
-                                downloaded_mb, remaining_mb, speed_mb, total_mb
-                            );
-
-                            let _ = app.emit("download-progress", ProgressPayload {
-                                progress: display_progress,
-                                status_text,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let status = child.wait().map_err(|e| format!("Error esperando yt-dlp: {}", e))?;
-    CURRENT_PID.store(0, Ordering::SeqCst);
-
-    if !status.success() {
-        return Err("Descarga de video cancelada o fallida".into());
-    }
-
-    app.emit("download-progress", ProgressPayload {
-        progress: 100.0,
-        status_text: "Video descargado con éxito".into()
-    }).unwrap();
-
-    Ok("Descarga completada".into())
-}
-
-#[tauri::command]
-pub async fn download_music(
-    app: AppHandle,
-    url: String,
-    title: String
-) -> Result<String, String> {
-    let (_, music_dir) = get_runic_dirs()?;
+    let stdout = child.stdout.take().ok_or("Error STDOUT")?;
+    let stderr = child.stderr.take().ok_or("Error STDERR")?;
+    let reader = BufReader::new(stdout);
+    let err_reader = BufReader::new(stderr);
     
-    let safe_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_");
-    let output_template = music_dir.join(format!("{}.%(ext)s", safe_title));
-    let output_template_str = output_template.to_string_lossy().to_string();
+    // Hilo para leer stderr y guardarlo por si hay error
+    let stderr_lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stderr_lines_clone = stderr_lines.clone();
+    std::thread::spawn(move || {
+        for line in err_reader.lines().flatten() {
+            println!("[yt-dlp STDERR] {}", line);
+            if let Ok(mut lines) = stderr_lines_clone.lock() {
+                lines.push(line);
+            }
+        }
+    });
 
-    app.emit("download-progress", ProgressPayload {
-        progress: 0.0,
-        status_text: "Iniciando descarga de música...".into()
-    }).unwrap();
+    for line in reader.lines().flatten() {
+        if line.starts_with("download:pout|") {
+            let parts: Vec<&str> = line.split('|').collect();
+            if parts.len() >= 4 {
+                let down = parts[1].parse::<f64>().unwrap_or(0.0);
+                let tot = parts[2].parse::<f64>().or_else(|_| parts[3].parse::<f64>()).unwrap_or(1.0);
+                let speed_bytes = parts.get(4).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                let eta_sec = parts.get(5).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
 
-    let yt_dlp_path = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("bin/yt-dlp-x86_64-unknown-linux-gnu");
-    let yt_dlp_cmd = if yt_dlp_path.exists() {
-        yt_dlp_path.to_string_lossy().into_owned()
-    } else {
-        "yt-dlp".to_string() // Fallback
-    };
+                let p = (down / tot * 100.0).min(99.9);
+                let down_mb = down / 1048576.0;
+                let tot_mb = tot / 1048576.0;
+                let speed_mb = speed_bytes / 1048576.0;
+                let eta_str = format!("{:02}:{:02}", eta_sec / 60, eta_sec % 60);
 
-    let mut child = Command::new(&yt_dlp_cmd)
-        .args([
-            "-x", 
-            "--audio-format", "mp3",
-            "--audio-quality", "0", // Mejor calidad
-            "--embed-metadata",
-            "--embed-thumbnail",
-            "--newline",
-            "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
-            "-o", &output_template_str,
-            &url
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Error iniciando yt-dlp: {}", e))?;
-
-    CURRENT_PID.store(child.id(), Ordering::SeqCst);
-
-    if let Some(stdout) = child.stdout.take() {
-        let reader = std::io::BufReader::new(stdout);
-        use std::io::BufRead;
-        for line in reader.lines() {
-            if let Ok(line) = line {
-                if line.starts_with("pout|") {
-                    let parts: Vec<&str> = line.split('|').collect();
-                    if parts.len() >= 5 {
-                        let downloaded = parts[1].parse::<f64>().unwrap_or(0.0);
-                        let mut total = parts[2].parse::<f64>().unwrap_or(0.0);
-                        if total == 0.0 {
-                            total = parts[3].parse::<f64>().unwrap_or(0.0);
-                        }
-                        let speed = parts[4].parse::<f64>().unwrap_or(0.0);
-
-                        if total > 0.0 {
-                            let progress = (downloaded / total) * 100.0;
-                            
-                            let downloaded_mb = downloaded / 1048576.0;
-                            let total_mb = total / 1048576.0;
-                            let remaining_mb = total_mb - downloaded_mb;
-                            let speed_mb = speed / 1048576.0;
-
-                            let status_text = format!(
-                                "Descargado: {:.1} MB | Restante: {:.1} MB | Vel: {:.1} MB/s | Total: {:.1} MB",
-                                downloaded_mb, remaining_mb, speed_mb, total_mb
-                            );
-
-                            let _ = app.emit("download-progress", ProgressPayload {
-                                progress,
-                                status_text,
-                            });
-                        }
-                    }
-                }
+                let _ = app.emit("download-progress", ProgressPayload { 
+                    progress: p, 
+                    status_text: format!("Video: {:.1}% ({:.2} MB/{:.2} MB) a {:.2} MB/s | ETA: {}", p, down_mb, tot_mb, speed_mb, eta_str), 
+                    ..Default::default() 
+                });
             }
         }
     }
 
-    let status = child.wait().map_err(|e| format!("Error esperando yt-dlp: {}", e))?;
+    let status = child.wait().map_err(|e| e.to_string())?;
     CURRENT_PID.store(0, Ordering::SeqCst);
-
-    if !status.success() {
-        return Err("Descarga de música cancelada o fallida".into());
-    }
-
-    app.emit("download-progress", ProgressPayload {
-        progress: 100.0,
-        status_text: "Música descargada con éxito".into()
-    }).unwrap();
-
-    Ok("Descarga completada".into())
-}
-
-#[tauri::command]
-pub async fn download_playlist(
-    app: AppHandle,
-    url: String
-) -> Result<String, String> {
-    let (_, music_dir) = get_runic_dirs()?;
-    let output_template = music_dir.join("%(playlist_index)s_%(title)s.%(ext)s");
     
-    app.emit("download-progress", ProgressPayload {
-        progress: 0.0,
-        status_text: "Iniciando descarga por lotes (Playlist)...".into()
-    }).unwrap();
-
-    // Limitado a 500 y con pausas (Anti-ban)
-    let yt_dlp_path = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("bin/yt-dlp-x86_64-unknown-linux-gnu");
-    let yt_dlp_cmd = if yt_dlp_path.exists() {
-        yt_dlp_path.to_string_lossy().into_owned()
-    } else {
-        "yt-dlp".to_string() // Fallback
-    };
-
-    let mut child = Command::new(&yt_dlp_cmd)
-        .args([
-            "-x",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "--embed-metadata",
-            "--embed-thumbnail",
-            "--yes-playlist",
-            "--max-downloads", "500",
-            "--min-sleep-interval", "2",
-            "--max-sleep-interval", "6",
-            "--ignore-errors", // Continúa si falla una
-            "--newline",
-            "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
-            "-o", &output_template.to_string_lossy().to_string(),
-            &url
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Error en playlist: {}", e))?;
-
-    CURRENT_PID.store(child.id(), Ordering::SeqCst);
-
-    if let Some(stdout) = child.stdout.take() {
-        let reader = std::io::BufReader::new(stdout);
-        use std::io::BufRead;
-        for line in reader.lines() {
-            if let Ok(line) = line {
-                if line.starts_with("pout|") {
-                    let parts: Vec<&str> = line.split('|').collect();
-                    if parts.len() >= 5 {
-                        let downloaded = parts[1].parse::<f64>().unwrap_or(0.0);
-                        let mut total = parts[2].parse::<f64>().unwrap_or(0.0);
-                        if total == 0.0 {
-                            total = parts[3].parse::<f64>().unwrap_or(0.0);
-                        }
-                        let speed = parts[4].parse::<f64>().unwrap_or(0.0);
-
-                        if total > 0.0 {
-                            let progress = (downloaded / total) * 100.0;
-                            
-                            let downloaded_mb = downloaded / 1048576.0;
-                            let total_mb = total / 1048576.0;
-                            let remaining_mb = total_mb - downloaded_mb;
-                            let speed_mb = speed / 1048576.0;
-
-                            let status_text = format!(
-                                "Descargado: {:.1} MB | Restante: {:.1} MB | Vel: {:.1} MB/s | Total: {:.1} MB",
-                                downloaded_mb, remaining_mb, speed_mb, total_mb
-                            );
-
-                            let _ = app.emit("download-progress", ProgressPayload {
-                                progress,
-                                status_text,
-                            });
-                        }
-                    }
-                } else if line.contains("[download] Downloading item") {
-                     let _ = app.emit("download-progress", ProgressPayload {
-                         progress: 0.0,
-                         status_text: line.trim().to_string(),
-                     });
-                }
-            }
-        }
-    }
-
-    let status = child.wait().map_err(|e| format!("Error esperando yt-dlp: {}", e))?;
-    CURRENT_PID.store(0, Ordering::SeqCst);
-
     if !status.success() {
-        return Err("Descarga de la playlist cancelada o fallida".into());
+        let err_msg = if let Ok(lines) = stderr_lines.lock() {
+            lines.last().cloned().unwrap_or_else(|| "Error desconocido en yt-dlp".into())
+        } else {
+            "Error en la descarga del video".into()
+        };
+        println!("[BACKEND] Error: yt-dlp finalizó con estado de error: {}", err_msg);
+        return Err(format!("Error: {}", err_msg));
     }
 
-    app.emit("download-progress", ProgressPayload {
-        progress: 100.0,
-        status_text: "Playlist descargada (saltando repetidos)".into()
-    }).unwrap();
-
-    Ok("Playlist completada".into())
+    println!("[BACKEND] Descarga de video finalizada con éxito.");
+    let _ = app.emit("download-progress", ProgressPayload { progress: 100.0, status_text: "Video completado".into(), ..Default::default() });
+    Ok("Ok".into())
 }
