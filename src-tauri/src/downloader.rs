@@ -231,7 +231,7 @@ pub async fn get_metadata(url: String) -> Result<YtMetadata, String> {
     let is_playlist = url.contains("list=") && !url.contains("watch?v=");
     let target_url = if !is_playlist { clean_youtube_url(&url) } else { url.clone() };
     
-    println!("[BACKEND] Obteniendo metadatos para: {}", target_url);
+    // println!("[BACKEND] Obteniendo metadatos para: {}", target_url);
 
     let mut args = vec!["--dump-single-json", "--flat-playlist", "--no-warnings"];
     if is_playlist { args.push("--yes-playlist"); } else { args.push("--no-playlist"); }
@@ -240,7 +240,7 @@ pub async fn get_metadata(url: String) -> Result<YtMetadata, String> {
     let output = Command::new(&yt_dlp).args(&args).output().map_err(|e| e.to_string())?;
     if !output.status.success() { 
         let err = String::from_utf8_lossy(&output.stderr).to_string();
-        println!("[BACKEND] Error en get_metadata: {}", err);
+        // println!("[BACKEND] Error en get_metadata: {}", err);
         return Err(err); 
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
@@ -284,9 +284,8 @@ async fn download_music_logic(app: &AppHandle, url: String, title: String, batch
     let yt_dlp = get_yt_dlp_cmd();
     let target_url = clean_youtube_url(&url);
     let safe_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_");
-    let output_path = music_dir.join(format!("{}.mp3", safe_title));
 
-    println!("[BACKEND] Descargando música: {}", title);
+    // println!("[BACKEND] Descargando música: {}", title);
 
     let mut child = Command::new(&yt_dlp)
         .args([
@@ -294,7 +293,9 @@ async fn download_music_logic(app: &AppHandle, url: String, title: String, batch
             "--add-metadata", "--embed-thumbnail",
             "--no-playlist", "--no-warnings",
             "--ffmpeg-location", &ffmpeg,
-            "-o", &output_path.to_string_lossy(),
+            "-P", &format!("home:{}", music_dir.to_string_lossy()),
+            "-P", &format!("temp:{}", std::env::temp_dir().to_string_lossy()),
+            "-o", &format!("{}.%(ext)s", safe_title),
             "--newline",
             "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             &target_url
@@ -305,7 +306,7 @@ async fn download_music_logic(app: &AppHandle, url: String, title: String, batch
     let reader = BufReader::new(child.stdout.take().unwrap());
 
     for line in reader.lines().flatten() {
-        if line.starts_with("download:pout|") {
+        if line.starts_with("pout|") {
             let parts: Vec<&str> = line.split('|').collect();
             if parts.len() >= 4 {
                 let down = parts[1].parse::<f64>().unwrap_or(0.0);
@@ -375,6 +376,7 @@ pub async fn download_playlist(app: AppHandle, url: String) -> Result<String, St
     Ok("Ok".into())
 }
 
+#[allow(non_snake_case)]
 #[tauri::command]
 pub async fn download_video(app: AppHandle, url: String, title: String, quality: String, ext: String, formatId: String) -> Result<String, String> {
     let (v_dir, _) = get_runic_dirs()?;
@@ -382,13 +384,12 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
     let yt_dlp = get_yt_dlp_cmd();
     let target_url = clean_youtube_url(&url);
     let safe_title = title.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_");
-    let output_template = v_dir.join(format!("[{}]{}.%(ext)s", quality, safe_title));
-    
-    println!("[BACKEND] Iniciando descarga de video: {}", title);
-    println!("[BACKEND] URL: {}", target_url);
-    println!("[BACKEND] Binario yt-dlp: {}", yt_dlp);
-    println!("[BACKEND] Binario ffmpeg: {}", ffmpeg);
-    println!("[BACKEND] Formato seleccionado: {}+bestaudio/best", formatId);
+
+    // println!("[BACKEND] Iniciando descarga de video: {}", title);
+    // println!("[BACKEND] URL: {}", target_url);
+    // println!("[BACKEND] Binario yt-dlp: {}", yt_dlp);
+    // println!("[BACKEND] Binario ffmpeg: {}", ffmpeg);
+    // println!("[BACKEND] Formato seleccionado: {}+bestaudio/best", formatId);
 
     let mut child = Command::new(&yt_dlp)
         .args([
@@ -396,7 +397,9 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
             "--merge-output-format", &ext,
             "--no-playlist", "--no-warnings",
             "--ffmpeg-location", &ffmpeg,
-            "-o", &output_template.to_string_lossy(),
+            "-P", &format!("home:{}", v_dir.to_string_lossy()),
+            "-P", &format!("temp:{}", std::env::temp_dir().to_string_lossy()),
+            "-o", &format!("[{}]{}.%(ext)s", quality, safe_title),
             "--newline",
             "--progress-template", "download:pout|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             &target_url
@@ -405,7 +408,7 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
         .stderr(Stdio::piped()) // Capturamos stderr para diagnosticar fallos
         .spawn()
         .map_err(|e| {
-            println!("[BACKEND] Error al spawnear yt-dlp: {}", e);
+            // println!("[BACKEND] Error al spawnear yt-dlp: {}", e);
             e.to_string()
         })?;
 
@@ -420,7 +423,7 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
     let stderr_lines_clone = stderr_lines.clone();
     std::thread::spawn(move || {
         for line in err_reader.lines().flatten() {
-            println!("[yt-dlp STDERR] {}", line);
+            // println!("[yt-dlp STDERR] {}", line);
             if let Ok(mut lines) = stderr_lines_clone.lock() {
                 lines.push(line);
             }
@@ -428,7 +431,7 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
     });
 
     for line in reader.lines().flatten() {
-        if line.starts_with("download:pout|") {
+        if line.starts_with("pout|") {
             let parts: Vec<&str> = line.split('|').collect();
             if parts.len() >= 4 {
                 let down = parts[1].parse::<f64>().unwrap_or(0.0);
@@ -460,11 +463,11 @@ pub async fn download_video(app: AppHandle, url: String, title: String, quality:
         } else {
             "Error en la descarga del video".into()
         };
-        println!("[BACKEND] Error: yt-dlp finalizó con estado de error: {}", err_msg);
+        // println!("[BACKEND] Error: yt-dlp finalizó con estado de error: {}", err_msg);
         return Err(format!("Error: {}", err_msg));
     }
 
-    println!("[BACKEND] Descarga de video finalizada con éxito.");
+    // println!("[BACKEND] Descarga de video finalizada con éxito.");
     let _ = app.emit("download-progress", ProgressPayload { progress: 100.0, status_text: "Video completado".into(), ..Default::default() });
     Ok("Ok".into())
 }

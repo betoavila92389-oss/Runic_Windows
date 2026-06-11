@@ -39,7 +39,7 @@ function App() {
     const handleResize = () => {
       // Obtenemos las dimensiones actuales de la ventana.
       const size = `${window.innerWidth}x${window.innerHeight}px`;
-      console.log(`[DEV WINDOW SIZE]: ${size}`);
+      // console.log(`[DEV WINDOW SIZE]: ${size}`);
       
       /**
        * Invocamos un comando de Rust ('log_terminal') para imprimir el tamaño

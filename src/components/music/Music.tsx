@@ -50,12 +50,8 @@ export const Music: React.FC = () => {
     try {
       const scannedSongs = await invoke<Song[]>('scan_music_library');
       setSongs(scannedSongs);
-      // Si hay canciones y no hay ninguna seleccionada, marcamos la primera como actual.
-      if (scannedSongs.length > 0 && !currentSong) {
-        setCurrentSong(scannedSongs[0]);
-      }
     } catch (error) {
-      console.error("Error escaneando biblioteca:", error);
+      // console.error("Error escaneando biblioteca:", error);
     }
   };
 
@@ -94,6 +90,13 @@ export const Music: React.FC = () => {
     }
     return valA.localeCompare(valB);
   });
+
+  // Auto-selecciona la primera canción de la lista renderizada si no hay ninguna seleccionada
+  useEffect(() => {
+    if (filteredSongs.length > 0 && !currentSong) {
+      setCurrentSong(filteredSongs[0]);
+    }
+  }, [filteredSongs, currentSong]);
 
   // Identificación de artista coincidente para mostrar en la UI de búsqueda.
   let matchedArtist: string | null = null;

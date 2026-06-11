@@ -40,7 +40,7 @@ export const MusicPlayer: React.FC<Props> = ({ currentSong, playSignal, autoPlay
 
   // Función de utilidad para loguear eventos en la terminal de Tauri.
   const logToTerminal = (msg: string) => {
-    invoke('log_terminal', { message: msg }).catch(err => console.error("Logger failed:", err));
+    invoke('log_terminal', { message: msg }).catch(_err => { /* console.error("Logger failed:", _err) */ });
   };
 
   /**

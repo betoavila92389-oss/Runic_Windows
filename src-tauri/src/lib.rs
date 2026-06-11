@@ -100,16 +100,16 @@ async fn scan_music_library() -> Vec<Song> {
  */
 #[tauri::command]
 fn get_song_cover(path: String) -> Option<String> {
-    println!("[BACKEND PROCEDURE]: Buscando carátula para: {}", path);
+    // println!("[BACKEND PROCEDURE]: Buscando carátula para: {}", path);
     if let Ok(tag) = Tag::read_from_path(&path) {
         if let Some(pic) = tag.pictures().next() {
-            println!("[BACKEND PROCEDURE]: Carátula encontrada. Procesando imagen...");
+            // println!("[BACKEND PROCEDURE]: Carátula encontrada. Procesando imagen...");
             let b64 = STANDARD.encode(&pic.data);
             let mime = if pic.mime_type.is_empty() { "image/jpeg" } else { &pic.mime_type };
             return Some(format!("data:{};base64,{}", mime, b64));
         }
     }
-    println!("[BACKEND PROCEDURE]: No se encontró carátula embebida.");
+    // println!("[BACKEND PROCEDURE]: No se encontró carátula embebida.");
     None
 }
 
@@ -118,9 +118,10 @@ fn get_song_cover(path: String) -> Option<String> {
  * Permite al frontend imprimir mensajes directamente en la terminal de Rust (stdout).
  * Útil para depuración centralizada.
  */
+#[allow(unused_variables)]
 #[tauri::command]
 fn log_terminal(message: String) {
-    println!("[FRONTEND LOG]: {}", message);
+    // println!("[FRONTEND LOG]: {}", message);
 }
 
 /**

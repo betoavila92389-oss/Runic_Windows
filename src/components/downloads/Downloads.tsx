@@ -161,7 +161,7 @@ export const Downloads: React.FC = () => {
         setMusicCheck(mCheck);
       }
     } catch (error) {
-      console.error("Error al buscar metadata:", error);
+      // console.error("Error al buscar metadata:", error);
       alert(`Error al buscar la URL: ${error}`);
     } finally {
       setIsSearching(false);
@@ -181,7 +181,7 @@ export const Downloads: React.FC = () => {
       });
       setVideoCheck(vCheck);
     } catch (error) {
-      console.error(error);
+      // console.error(error);
     }
   };
 
@@ -219,7 +219,7 @@ export const Downloads: React.FC = () => {
       });
       setTimeout(() => resetUI(), 3000);
     } catch (error) {
-      console.error("Error en descarga de video:", error);
+      // console.error("Error en descarga de video:", error);
       setStatusText(`Error: ${error}`);
       // No ocultamos inmediatamente para que el usuario vea el error en la barra.
       setTimeout(() => setIsDownloading(false), 10000);
@@ -237,7 +237,7 @@ export const Downloads: React.FC = () => {
       });
       setTimeout(() => resetUI(), 3000);
     } catch (error) {
-      console.error("Error en descarga de música:", error);
+      // console.error("Error en descarga de música:", error);
       setStatusText(`Error: ${error}`);
       setTimeout(() => setIsDownloading(false), 10000);
     }
@@ -262,7 +262,7 @@ export const Downloads: React.FC = () => {
       setIsDownloading(false);
       setStatusText("Descarga cancelada.");
     } catch (error) {
-      console.error("Error cancelando:", error);
+      // console.error("Error cancelando:", error);
     }
   };
 
